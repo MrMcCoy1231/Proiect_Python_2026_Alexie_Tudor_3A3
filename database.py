@@ -1,0 +1,139 @@
+"""SQLite data layer for the Kanban board.
+
+All functions receive an open connection, so the logic stays independent
+of the GUI and is easy to test.
+"""
+
+import os
+import sqlite3
+from datetime import datetime
+
+DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kanban.db")
+
+STATUSES = ("todo", "in_progress", "done")
+PRIORITIES = (1, 2, 3)  # 1 = Low, 2 = Medium, 3 = High
+DEFAULT_PRIORITY = 2
+DEFAULT_BOARD = "Main"
+
+
+class ValidationError(Exception):
+    """Raised when the user gives invalid input (e.g. an empty title)."""
+
+
+def connect(db_file=DB_FILE):
+    """Open a connection to the database file."""
+    conn = sqlite3.connect(db_file)
+    conn.row_factory = sqlite3.Row  # rows can be read like dicts: row["title"]
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_db(conn):
+    """Create the tables (if missing) and the default board."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS boards (
+            id   INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE
+        );
+
+        CREATE TABLE IF NOT EXISTS tasks (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            board_id    INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+            title       TEXT NOT NULL CHECK (length(trim(title)) > 0),
+            description TEXT NOT NULL DEFAULT '',
+            status      TEXT NOT NULL DEFAULT 'todo'
+                        CHECK (status IN ('todo', 'in_progress', 'done')),
+            priority    INTEGER NOT NULL DEFAULT 2 CHECK (priority IN (1, 2, 3)),
+            created_at  TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute("INSERT OR IGNORE INTO boards (name) VALUES (?)", (DEFAULT_BOARD,))
+    conn.commit()
+
+
+# ---------------------------------------------------------------- validation
+
+def _clean_title(title):
+    title = (title or "").strip()
+    if not title:
+        raise ValidationError("The task title cannot be empty.")
+    return title
+
+
+def _check_status(status):
+    if status not in STATUSES:
+        raise ValidationError(f"Unknown status: {status!r}.")
+
+
+def _check_priority(priority):
+    if priority not in PRIORITIES:
+        raise ValidationError(f"Priority must be one of {PRIORITIES}.")
+
+
+# -------------------------------------------------------------------- boards
+
+def get_board_id(conn, name=DEFAULT_BOARD):
+    """Return the id of the board with this name, or None if it does not exist."""
+    row = conn.execute("SELECT id FROM boards WHERE name = ?", (name,)).fetchone()
+    return row["id"] if row else None
+
+
+# --------------------------------------------------------------------- tasks
+
+def create_task(conn, board_id, title, description="", priority=DEFAULT_PRIORITY):
+    """Insert a new task in the 'todo' column and return its id."""
+    title = _clean_title(title)
+    _check_priority(priority)
+    cursor = conn.execute(
+        "INSERT INTO tasks (board_id, title, description, status, priority, created_at) "
+        "VALUES (?, ?, ?, 'todo', ?, ?)",
+        (board_id, title, (description or "").strip(), priority,
+         datetime.now().isoformat(timespec="seconds")),
+    )
+    conn.commit()
+    return cursor.lastrowid
+
+
+def get_task(conn, task_id):
+    """Return one task (a Row) or None if it does not exist."""
+    return conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+
+
+def get_tasks(conn, board_id):
+    """Return all tasks of a board, oldest first."""
+    return conn.execute(
+        "SELECT * FROM tasks WHERE board_id = ? ORDER BY created_at, id",
+        (board_id,),
+    ).fetchall()
+
+
+def update_task(conn, task_id, title, description="", priority=DEFAULT_PRIORITY):
+    """Change the title, description and priority of a task.
+
+    Returns True if the task existed, False otherwise.
+    """
+    title = _clean_title(title)
+    _check_priority(priority)
+    cursor = conn.execute(
+        "UPDATE tasks SET title = ?, description = ?, priority = ? WHERE id = ?",
+        (title, (description or "").strip(), priority, task_id),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def move_task(conn, task_id, status):
+    """Move a task to another column. Returns True if the task existed."""
+    _check_status(status)
+    cursor = conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def delete_task(conn, task_id):
+    """Delete a task. Returns True if the task existed."""
+    cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    conn.commit()
+    return cursor.rowcount > 0
