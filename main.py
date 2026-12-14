@@ -1,6 +1,8 @@
 """Entry point: python main.py"""
 
 import ctypes
+import sqlite3
+from tkinter import messagebox
 
 from gui import KanbanApp
 
@@ -12,7 +14,11 @@ def main():
     except (AttributeError, OSError):
         pass  # not on Windows
 
-    app = KanbanApp()
+    try:
+        app = KanbanApp()
+    except sqlite3.Error as error:
+        messagebox.showerror("Database error", f"Could not open the database:\n{error}")
+        return
     app.mainloop()
 
 

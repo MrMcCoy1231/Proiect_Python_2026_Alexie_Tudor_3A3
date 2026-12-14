@@ -26,8 +26,33 @@ on the first run.
 | File          | Description                                              |
 |---------------|----------------------------------------------------------|
 | `main.py`     | Entry point, starts the application                      |
-| `gui.py`      | Tkinter window (columns and task form)                   |
+| `gui.py`      | Tkinter window (toolbar, columns and task form)          |
 | `database.py` | SQLite schema, CRUD functions and input validation       |
+
+## How to use
+
+- **Add a task:** type a title (required), a description and choose a priority,
+  then press **Add**. New tasks go to **To Do**.
+- **Edit a task:** click it in any column, change the fields and press **Save changes**.
+- **Delete a task:** click it and press **Delete** (you are asked to confirm).
+- **Move a task:** click it and press **Move to To Do**, **Move to In Progress** or
+  **Move to Done**.
+- **Clear** empties the form, so you can add a new task.
+- **Search:** type in the search box to show only the tasks whose title or
+  description contains that text.
+- **Sort by:** order the tasks by creation date (oldest first) or by priority
+  (High first). Each task shows its priority as `[H]`, `[M]` or `[L]`.
+- **Boards:** choose a board from the list or create one with **New board**.
+  Every board has its own tasks. The default board is called *Main*.
+
+## Database
+
+| Table    | Columns                                                                    |
+|----------|----------------------------------------------------------------------------|
+| `boards` | `id`, `name` (unique)                                                      |
+| `tasks`  | `id`, `board_id`, `title`, `description`, `status`, `priority`, `created_at` |
+
+`status` is one of `todo`, `in_progress`, `done`; `priority` is 1 (Low), 2 (Medium) or 3 (High).
 
 ## Features
 
@@ -36,8 +61,9 @@ on the first run.
 - [x] Window with three columns: To Do / In Progress / Done
 - [x] Add a task with a title and a description (new tasks go to To Do)
 - [x] Tasks persist between application restarts
-- [ ] Edit and delete tasks
-- [ ] Move tasks between columns
-- [ ] Filter tasks by title or description
-- [ ] Sort tasks by creation date or priority
-- [ ] Clear error messages for database errors, invalid input and missing boards
+- [x] Edit and delete tasks
+- [x] Move tasks between columns
+- [x] Filter tasks by title or description
+- [x] Sort tasks by creation date or priority
+- [x] Multiple boards
+- [x] Clear error messages for database errors, invalid input and missing boards

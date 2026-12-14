@@ -15,9 +15,19 @@ PRIORITIES = (1, 2, 3)  # 1 = Low, 2 = Medium, 3 = High
 DEFAULT_PRIORITY = 2
 DEFAULT_BOARD = "Main"
 
+# How get_tasks() can order the tasks.
+SORT_ORDERS = {
+    "date": "created_at, id",                       # oldest first
+    "priority": "priority DESC, created_at, id",    # High -> Low
+}
+
 
 class ValidationError(Exception):
     """Raised when the user gives invalid input (e.g. an empty title)."""
+
+
+class BoardNotFoundError(LookupError):
+    """Raised when a board id does not exist in the database."""
 
 
 def connect(db_file=DB_FILE):
@@ -80,12 +90,37 @@ def get_board_id(conn, name=DEFAULT_BOARD):
     return row["id"] if row else None
 
 
+def get_boards(conn):
+    """Return all boards, in the order they were created."""
+    return conn.execute("SELECT * FROM boards ORDER BY id").fetchall()
+
+
+def create_board(conn, name):
+    """Create a new board and return its id."""
+    name = (name or "").strip()
+    if not name:
+        raise ValidationError("The board name cannot be empty.")
+    try:
+        cursor = conn.execute("INSERT INTO boards (name) VALUES (?)", (name,))
+    except sqlite3.IntegrityError:
+        raise ValidationError(f"A board named '{name}' already exists.") from None
+    conn.commit()
+    return cursor.lastrowid
+
+
+def _check_board(conn, board_id):
+    row = conn.execute("SELECT id FROM boards WHERE id = ?", (board_id,)).fetchone()
+    if row is None:
+        raise BoardNotFoundError(f"The board with id {board_id} does not exist.")
+
+
 # --------------------------------------------------------------------- tasks
 
 def create_task(conn, board_id, title, description="", priority=DEFAULT_PRIORITY):
     """Insert a new task in the 'todo' column and return its id."""
     title = _clean_title(title)
     _check_priority(priority)
+    _check_board(conn, board_id)
     cursor = conn.execute(
         "INSERT INTO tasks (board_id, title, description, status, priority, created_at) "
         "VALUES (?, ?, ?, 'todo', ?, ?)",
@@ -101,11 +136,28 @@ def get_task(conn, task_id):
     return conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
 
 
-def get_tasks(conn, board_id):
-    """Return all tasks of a board, oldest first."""
+def get_tasks(conn, board_id, search="", sort_by="date"):
+    """Return the tasks of a board.
+
+    search  -- keep only tasks whose title or description contains this text
+               (case-insensitive); empty means all tasks
+    sort_by -- "date" (oldest first) or "priority" (High first)
+    """
+    if sort_by not in SORT_ORDERS:
+        raise ValidationError(f"Unknown sort option: {sort_by!r}.")
+    _check_board(conn, board_id)
+
+    # Escape the LIKE wildcards so that "%" or "_" typed by the user are searched literally.
+    text = (search or "").strip()
+    text = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{text}%"
+
     return conn.execute(
-        "SELECT * FROM tasks WHERE board_id = ? ORDER BY created_at, id",
-        (board_id,),
+        "SELECT * FROM tasks "
+        "WHERE board_id = ? "
+        "AND (title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\') "
+        f"ORDER BY {SORT_ORDERS[sort_by]}",
+        (board_id, pattern, pattern),
     ).fetchall()
 
 
