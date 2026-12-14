@@ -36,7 +36,8 @@ on the first run.
 - **Edit a task:** click it in any column, change the fields and press **Save changes**.
 - **Delete a task:** click it and press **Delete** (you are asked to confirm).
 - **Move a task:** click it and press **Move to To Do**, **Move to In Progress** or
-  **Move to Done**.
+  **Move to Done**, or simply **drag it with the mouse** and drop it on another column
+  (a card with the task follows the mouse and the column under it is highlighted).
 - **Clear** empties the form, so you can add a new task.
 - **Search:** type in the search box to show only the tasks whose title or
   description contains that text.
@@ -44,6 +45,8 @@ on the first run.
   (High first). Each task shows its priority as `[H]`, `[M]` or `[L]`.
 - **Boards:** choose a board from the list or create one with **New board**.
   Every board has its own tasks. The default board is called *Main*.
+  **Delete board** removes the current board and all its tasks (you are asked to
+  confirm; the last remaining board cannot be deleted).
 
 ## Database
 
@@ -62,8 +65,8 @@ on the first run.
 - [x] Add a task with a title and a description (new tasks go to To Do)
 - [x] Tasks persist between application restarts
 - [x] Edit and delete tasks
-- [x] Move tasks between columns
+- [x] Move tasks between columns (buttons or drag and drop)
 - [x] Filter tasks by title or description
 - [x] Sort tasks by creation date or priority
-- [x] Multiple boards
+- [x] Multiple boards (create and delete)
 - [x] Clear error messages for database errors, invalid input and missing boards

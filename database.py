@@ -39,7 +39,7 @@ def connect(db_file=DB_FILE):
 
 
 def init_db(conn):
-    """Create the tables (if missing) and the default board."""
+    """Create the tables (if missing) and the default board (if there is no board)."""
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS boards (
@@ -59,7 +59,8 @@ def init_db(conn):
         );
         """
     )
-    conn.execute("INSERT OR IGNORE INTO boards (name) VALUES (?)", (DEFAULT_BOARD,))
+    if conn.execute("SELECT COUNT(*) FROM boards").fetchone()[0] == 0:
+        conn.execute("INSERT INTO boards (name) VALUES (?)", (DEFAULT_BOARD,))
     conn.commit()
 
 
@@ -106,6 +107,20 @@ def create_board(conn, name):
         raise ValidationError(f"A board named '{name}' already exists.") from None
     conn.commit()
     return cursor.lastrowid
+
+
+def delete_board(conn, board_id):
+    """Delete a board together with all its tasks.
+
+    The last remaining board cannot be deleted (the app always needs one).
+    """
+    _check_board(conn, board_id)
+    board_count = conn.execute("SELECT COUNT(*) FROM boards").fetchone()[0]
+    if board_count <= 1:
+        raise ValidationError("You cannot delete the only board.")
+    conn.execute("DELETE FROM tasks WHERE board_id = ?", (board_id,))
+    conn.execute("DELETE FROM boards WHERE id = ?", (board_id,))
+    conn.commit()
 
 
 def _check_board(conn, board_id):

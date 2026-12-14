@@ -19,13 +19,18 @@ PRIORITY_BY_NAME = {name: value for value, name in PRIORITY_NAMES.items()}
 # Text in the "Sort by" box -> sort option of database.get_tasks()
 SORT_OPTIONS = {"Creation date": "date", "Priority": "priority"}
 
+LIST_FONT = ("Segoe UI", 11)
+DROP_HIGHLIGHT = "#dbe9ff"  # background of the column under a dragged task
+DRAGGED_ROW_FG = "#b0b0b0"  # text color of the task's row while it is being dragged
+DRAG_THRESHOLD = 6          # pixels the mouse must move before a click becomes a drag
+
 
 class KanbanApp(tk.Tk):
     def __init__(self, db_file=db.DB_FILE):
         super().__init__()
         self.title("Kanban Board")
         self.geometry("1000x600")
-        self.minsize(900, 500)
+        self.minsize(1000, 500)
 
         self.conn = db.connect(db_file)
         db.init_db(self.conn)
@@ -37,6 +42,13 @@ class KanbanApp(tk.Tk):
         # as the rows of the Listbox (row index -> task id).
         self.listboxes = {}
         self.task_ids = {}
+
+        # Drag & drop state
+        self.column_frames = {}  # status -> frame of that column (where a task can be dropped)
+        self.drag = None         # info about the task being dragged (see on_drag_start)
+        self.dragging = False    # True once the mouse moved enough while pressed
+        self.ghost = None        # the card that follows the mouse
+        self.highlighted = None  # status of the highlighted column
 
         self._build_toolbar()
         self._build_columns()
@@ -59,6 +71,8 @@ class KanbanApp(tk.Tk):
         self.board_combo.pack(side="left", padx=5)
         self.board_combo.bind("<<ComboboxSelected>>", self.on_board_selected)
         ttk.Button(bar, text="New board", command=self.add_board).pack(side="left")
+        ttk.Button(bar, text="Delete board",
+                   command=self.delete_board).pack(side="left", padx=5)
 
         # Packed from the right: Sort box, then Search box.
         self.sort_var = tk.StringVar(value="Creation date")
@@ -82,15 +96,24 @@ class KanbanApp(tk.Tk):
             frame = ttk.LabelFrame(board, text=title, padding=5)
             frame.grid(row=0, column=index, sticky="nsew", padx=5)
 
-            listbox = tk.Listbox(frame, font=("Segoe UI", 11), activestyle="none",
+            listbox = tk.Listbox(frame, font=LIST_FONT, activestyle="none",
                                  exportselection=False)
             listbox.pack(fill="both", expand=True)
             listbox.bind("<<ListboxSelect>>",
                          lambda event, s=status: self.on_task_selected(s))
+            listbox.bind("<ButtonPress-1>",
+                         lambda event, s=status: self.on_drag_start(event, s))
+            listbox.bind("<B1-Motion>", self.on_drag_motion)
+            listbox.bind("<ButtonRelease-1>", self.on_drag_drop)
 
             self.listboxes[status] = listbox
             self.task_ids[status] = []
+            self.column_frames[status] = frame
         board.rowconfigure(0, weight=1)
+        self.listbox_bg = self.listboxes["todo"].cget("background")
+        self.listbox_fg = self.listboxes["todo"].cget("foreground")
+        self.listbox_select_fg = self.listboxes["todo"].cget("selectforeground")
+        self.listbox_select_bg = self.listboxes["todo"].cget("selectbackground")
 
     def _build_form(self):
         form = ttk.LabelFrame(self, text="Task", padding=10)
@@ -157,6 +180,26 @@ class KanbanApp(tk.Tk):
             self.clear_form()
             self.refresh()
 
+    def delete_board(self):
+        name = self.board_var.get()
+        if len(self.boards) <= 1:
+            messagebox.showwarning("Delete board", "You cannot delete the only board.",
+                                   parent=self)
+            return
+        ok, tasks = self._db_call(db.get_tasks, self.board_id)
+        if not ok:
+            return
+        question = (f"Delete the board '{name}' and its {len(tasks)} task(s)?\n"
+                    "This cannot be undone.")
+        if not messagebox.askyesno("Delete board", question, icon="warning", parent=self):
+            return
+        ok, _ = self._db_call(db.delete_board, self.board_id)
+        if ok:
+            self.board_id = None  # load_boards() then selects the first board
+            self.load_boards()
+            self.clear_form()
+            self.refresh()
+
     # ------------------------------------------------------------------- tasks
 
     def refresh(self):
@@ -169,10 +212,9 @@ class KanbanApp(tk.Tk):
             tasks = db.get_tasks(self.conn, self.board_id, self.search_var.get(),
                                  SORT_OPTIONS[self.sort_var.get()])
         except db.BoardNotFoundError as error:
-            messagebox.showerror("Missing board",
-                                 f"{error}\nSwitching to the '{db.DEFAULT_BOARD}' board.",
+            messagebox.showerror("Missing board", f"{error}\nSwitching to another board.",
                                  parent=self)
-            self._switch_to_default_board()
+            self._switch_to_existing_board()
             return
         except sqlite3.Error as error:
             messagebox.showerror("Database error", str(error), parent=self)
@@ -260,6 +302,113 @@ class KanbanApp(tk.Tk):
         for listbox in self.listboxes.values():
             listbox.selection_clear(0, "end")
 
+    # ------------------------------------------------------------ drag & drop
+
+    def on_drag_start(self, event, status):
+        """Remember the task under the mouse: a drag may start from here."""
+        self._end_drag()
+        listbox = self.listboxes[status]
+        index = listbox.nearest(event.y)
+        box = listbox.bbox(index)  # (x, y, width, height) of that row
+        if box is None or not box[1] <= event.y <= box[1] + box[3]:
+            return  # clicked on the empty space below the tasks
+        self.drag = {
+            "task_id": self.task_ids[status][index],
+            "source": status,
+            "index": index,
+            "start": (event.x_root, event.y_root),
+            # where the mouse is inside the row, so the card stays under the mouse the same way
+            "offset": (event.x, event.y - box[1]),
+            "row_height": box[3],
+        }
+
+    def on_drag_motion(self, event):
+        if self.drag is None:
+            return None
+        if not self.dragging:
+            start_x, start_y = self.drag["start"]
+            if abs(event.x_root - start_x) + abs(event.y_root - start_y) < DRAG_THRESHOLD:
+                return "break"  # still a normal click
+            self.dragging = True
+            self._create_ghost()
+
+        self._move_ghost(event.x_root, event.y_root)
+        target = self._column_at(event.x_root, event.y_root)
+        self._highlight_column(target if target != self.drag["source"] else None)
+        return "break"  # don't let the Listbox change the selection while dragging
+
+    def on_drag_drop(self, event):
+        if not self.dragging:
+            self.drag = None
+            return None  # a normal click, nothing to drop
+        task_id, source = self.drag["task_id"], self.drag["source"]
+        target = self._column_at(event.x_root, event.y_root)
+        self._end_drag()
+
+        if target is not None and target != source:
+            self.selected_task_id = task_id
+            self.move_task(target)
+        return "break"
+
+    def _create_ghost(self):
+        """Show a small borderless window that looks like the task and follows the mouse."""
+        listbox = self.listboxes[self.drag["source"]]
+        index = self.drag["index"]
+        # The task "leaves" its column: its row becomes light gray, even if selected.
+        listbox.itemconfig(index, foreground=DRAGGED_ROW_FG, selectforeground=DRAGGED_ROW_FG,
+                           selectbackground=self.listbox_bg)
+
+        self.ghost = tk.Toplevel(self)
+        self.ghost.overrideredirect(True)  # no title bar
+        self.ghost.attributes("-topmost", True)
+        self.ghost.attributes("-alpha", 0.9)
+        tk.Label(self.ghost, text=listbox.get(index), font=LIST_FONT, anchor="w",
+                 background="white", relief="solid", borderwidth=1, padx=6
+                 ).pack(fill="both", expand=True)
+        self.ghost_size = (listbox.winfo_width() - 6, self.drag["row_height"] + 10)
+        self._set_cursor("fleur")
+
+    def _move_ghost(self, x_root, y_root):
+        offset_x, offset_y = self.drag["offset"]
+        width, height = self.ghost_size
+        self.ghost.geometry(f"{width}x{height}+{x_root - offset_x + 3}+{y_root - offset_y - 5}")
+
+    def _end_drag(self):
+        """Remove the card, the highlight and the drag cursor."""
+        if self.ghost is not None:
+            self.ghost.destroy()
+            self.ghost = None
+            listbox = self.listboxes[self.drag["source"]]
+            listbox.itemconfig(self.drag["index"], foreground=self.listbox_fg,
+                               selectforeground=self.listbox_select_fg,
+                               selectbackground=self.listbox_select_bg)
+            self._set_cursor("")
+        self.drag = None
+        self.dragging = False
+        self._highlight_column(None)
+
+    def _column_at(self, x_root, y_root):
+        """Return the status of the column under the mouse, or None."""
+        for status, frame in self.column_frames.items():
+            left, top = frame.winfo_rootx(), frame.winfo_rooty()
+            if (left <= x_root < left + frame.winfo_width()
+                    and top <= y_root < top + frame.winfo_height()):
+                return status
+        return None
+
+    def _highlight_column(self, status):
+        if status == self.highlighted:
+            return  # nothing changed: don't redraw (redrawing on every mouse move flickers)
+        self.highlighted = status
+        for column_status, listbox in self.listboxes.items():
+            color = DROP_HIGHLIGHT if column_status == status else self.listbox_bg
+            listbox.config(background=color)
+
+    def _set_cursor(self, cursor):
+        self.config(cursor=cursor)
+        for listbox in self.listboxes.values():
+            listbox.config(cursor=cursor)
+
     # ----------------------------------------------------------------- helpers
 
     def _form_values(self):
@@ -279,11 +428,11 @@ class KanbanApp(tk.Tk):
         self.clear_form()
         self.refresh()
 
-    def _switch_to_default_board(self):
-        ok, _ = self._db_call(db.init_db)  # re-creates the default board if needed
+    def _switch_to_existing_board(self):
+        ok, _ = self._db_call(db.init_db)  # re-creates the default board if none is left
         if not ok:
             return
-        self.board_id = db.get_board_id(self.conn)
+        self.board_id = None  # load_boards() then selects the first board
         self.load_boards()
         self.clear_form()
         self.refresh()
